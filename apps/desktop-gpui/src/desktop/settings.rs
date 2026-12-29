@@ -93,6 +93,7 @@ pub(super) struct Screen {
     catalog_writer: Option<catalogs::WriteLane>,
     catalog_writer_seen: u64,
     catalog_scroll: gpui::ScrollHandle,
+    catalog_rows: super::near::Rows,
     catalog_drag: Option<catalogs::DragSession>,
     hero_sources_expanded: bool,
     pub(super) home_display_editor: Option<String>,
@@ -347,6 +348,8 @@ pub(super) fn layout(
     } else {
         a.panes.handle(&scroll_id)
     };
+    let lazy = matches!(&a.page, Page::Section(Section::Addons))
+        || matches!(&a.page, Page::Setting(name) if catalogs::on(name));
     let pane = col()
         .id(scroll_id)
         .flex_1()
@@ -359,6 +362,9 @@ pub(super) fn layout(
         .pb(px(40.))
         .overflow_y_scroll()
         .track_scroll(&scroll)
+        .when(lazy, |pane| {
+            pane.on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+        })
         .when(wide, |pane| {
             pane.tab_group()
                 .tab_stop(false)
@@ -380,7 +386,12 @@ pub(super) fn layout(
     } else {
         pane
     };
-    let bar = super::scrollbar::vertical("settings-scrollbar", &scroll, super::scrollbar::Tone::themed(a));
+    let target = if lazy {
+        super::scrollbar::Target::Area(scroll.clone(), super::scrollbar::Drawn::OnScreen)
+    } else {
+        super::scrollbar::Target::from(&scroll)
+    };
+    let bar = super::scrollbar::vertical("settings-scrollbar", target, super::scrollbar::Tone::themed(a));
     let pane = div()
         .relative()
         .flex()
