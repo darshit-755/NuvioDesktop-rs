@@ -592,12 +592,18 @@ pub(super) fn counted(app: &Desktop, cx: &gpui::Context<Player>) -> Option<Div> 
 }
 
 /// Derives a height-cache key so expanded or re-divided rows re-measure cleanly.
-fn catalog_row_key(divided: bool, expanded: bool, entry: &Row) -> crate::desktop::near::RowKey {
+fn catalog_row_key(
+    divided: bool,
+    expanded: bool,
+    draft_title: Option<&str>,
+    entry: &Row,
+) -> crate::desktop::near::RowKey {
     crate::desktop::near::row_key(
         &("catalog-row", &entry.definition.key),
         &(
             divided,
             expanded,
+            draft_title,
             entry.enabled,
             entry.hero,
             entry.definition.pinned,
@@ -723,7 +729,8 @@ pub(super) fn listed(p: Div, app: &Desktop, cx: &gpui::Context<Player>) -> Div {
             let row_id = &entry.definition.key;
             let expanded =
                 !compact && app.native_settings.home_display_editor.as_deref() == Some(row_id.as_str());
-            let key = catalog_row_key(divided, expanded, entry);
+            let draft_title = expanded.then(|| app.fields.home_display_name.trim());
+            let key = catalog_row_key(divided, expanded, draft_title, entry);
             list = list.children(walk.row(key, || wrap(catalog_row(entry, snapshot, app, cx))));
             i += 1;
         }
@@ -1045,10 +1052,14 @@ mod tests {
     #[test]
     fn catalog_row_key_invalidates_when_expanded_or_divided_changes() {
         let mut row = sample_row();
-        let collapsed = catalog_row_key(true, false, &row);
-        assert_ne!(collapsed, catalog_row_key(true, true, &row));
-        assert_ne!(collapsed, catalog_row_key(false, false, &row));
+        let collapsed = catalog_row_key(true, false, None, &row);
+        assert_ne!(collapsed, catalog_row_key(true, true, Some(""), &row));
+        assert_ne!(
+            catalog_row_key(true, true, Some("Short"), &row),
+            catalog_row_key(true, true, Some("Much longer live title"), &row)
+        );
+        assert_ne!(collapsed, catalog_row_key(false, false, None, &row));
         row.custom_title = "Renamed".into();
-        assert_ne!(collapsed, catalog_row_key(true, false, &row));
+        assert_ne!(collapsed, catalog_row_key(true, false, None, &row));
     }
 }
