@@ -597,7 +597,7 @@ pub(in crate::desktop) fn screen(a: &Desktop, scroll: &gpui::ScrollHandle, cx: &
                     .w_full()
                     .flex()
                     .flex_col()
-                    .mt(px(6.))
+                    .pt(px(6.))
                     .child(card),
             )
         })
