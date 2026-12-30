@@ -434,6 +434,161 @@ fn leaves_embedded_subtitles_to_the_player() {
     assert_eq!(playback.subtitles[0].language, "spa");
 }
 
+#[test]
+fn emby_includes_external_sidecar_subtitles_when_delivery_method_or_url_is_missing() {
+    let emby = provider::<true>();
+    let session = session("emby", "https://media.example.com");
+    let request = playback_request("item1", Some("ms1"), direct_capabilities());
+    let info = PlaybackInfoResult {
+        media_sources: vec![MediaSource {
+            id: "ms1".into(),
+            supports_direct_play: true,
+            media_streams: vec![
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(2),
+                    codec: Some("subrip".into()),
+                    language: Some("eng".into()),
+                    is_external: false,
+                    delivery_method: Some("Embed".into()),
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(3),
+                    codec: Some("subrip".into()),
+                    language: Some("spa".into()),
+                    title: Some("Spanish (SRT)".into()),
+                    is_external: true,
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(4),
+                    codec: Some("ass".into()),
+                    language: Some("  ".into()),
+                    display_title: Some("Japanese (ASS)".into()),
+                    is_external: true,
+                    delivery_method: Some("Embed".into()),
+                    delivery_url: Some("/Videos/item1/ms1/Subtitles/4/Stream.ass".into()),
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(5),
+                    codec: Some("srt".into()),
+                    language: Some("fra".into()),
+                    is_external: true,
+                    delivery_method: Some("Encode".into()),
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(6),
+                    codec: Some("webvtt".into()),
+                    language: Some("deu".into()),
+                    is_external: true,
+                    delivery_method: Some("Hls".into()),
+                    delivery_url: Some("/Videos/item1/ms1/Subtitles/6/master.m3u8".into()),
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(7),
+                    codec: Some("pgssub".into()),
+                    language: Some("ita".into()),
+                    is_external: true,
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(8),
+                    codec: Some("webvtt".into()),
+                    language: Some("por".into()),
+                    is_external: true,
+                    delivery_url: Some(
+                        "https://media.example.com/emby/Videos/item1/ms1/Subtitles/8/Stream.vtt".into(),
+                    ),
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(9),
+                    codec: Some("srt".into()),
+                    language: Some("nld".into()),
+                    is_external: true,
+                    delivery_url: Some("Videos/item1/ms1/Subtitles/9/Stream.srt".into()),
+                    ..MediaStream::default()
+                },
+                MediaStream {
+                    kind: Some("Subtitle".into()),
+                    index: Some(10),
+                    codec: Some("srt".into()),
+                    language: Some("swe".into()),
+                    is_external: false,
+                    delivery_method: Some("External".into()),
+                    delivery_url: None,
+                    ..MediaStream::default()
+                },
+            ],
+            ..MediaSource::default()
+        }],
+        ..PlaybackInfoResult::default()
+    };
+    let playback = emby.playback_session(&session, &request, info, "d1").unwrap();
+    assert_eq!(playback.subtitles.len(), 4);
+    assert_eq!(playback.subtitles[0].language, "spa");
+    assert_eq!(playback.subtitles[0].name.as_deref(), Some("Spanish (SRT)"));
+    assert_eq!(
+        playback.subtitles[0].url,
+        "https://media.example.com/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?api_key=secret"
+    );
+    assert_eq!(playback.subtitles[1].language, "und");
+    assert_eq!(playback.subtitles[1].name.as_deref(), Some("Japanese (ASS)"));
+    assert_eq!(
+        playback.subtitles[1].url,
+        "https://media.example.com/emby/Videos/item1/ms1/Subtitles/4/Stream.ass?api_key=secret"
+    );
+    assert_eq!(
+        playback.subtitles[2].url,
+        "https://media.example.com/emby/Videos/item1/ms1/Subtitles/8/Stream.vtt?api_key=secret"
+    );
+    assert_eq!(
+        playback.subtitles[3].url,
+        "https://media.example.com/emby/Videos/item1/ms1/Subtitles/9/Stream.srt?api_key=secret"
+    );
+}
+
+#[test]
+fn jellyfin_synthesizes_zero_offset_url_for_external_sidecar_without_delivery_url() {
+    let jellyfin = provider::<false>();
+    let session = session("jellyfin", "https://media.example.com/jellyfin");
+    let request = playback_request("item1", Some("ms1"), direct_capabilities());
+    let info = PlaybackInfoResult {
+        media_sources: vec![MediaSource {
+            id: "ms1".into(),
+            supports_direct_play: true,
+            media_streams: vec![MediaStream {
+                kind: Some("Subtitle".into()),
+                index: Some(3),
+                codec: Some("subrip".into()),
+                language: Some("spa".into()),
+                display_title: Some("Spanish (SRT)".into()),
+                is_external: true,
+                ..MediaStream::default()
+            }],
+            ..MediaSource::default()
+        }],
+        ..PlaybackInfoResult::default()
+    };
+    let playback = jellyfin.playback_session(&session, &request, info, "d1").unwrap();
+    assert_eq!(playback.subtitles.len(), 1);
+    assert_eq!(
+        playback.subtitles[0].url,
+        "https://media.example.com/jellyfin/Videos/item1/ms1/Subtitles/3/0/Stream.srt?api_key=secret"
+    );
+}
+
 #[tokio::test]
 async fn emby_cannot_lookup_without_supported_ids() {
     let (base, server) = serve_http(vec![]);

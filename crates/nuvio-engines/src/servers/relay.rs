@@ -378,7 +378,11 @@ async fn open_route(
                 };
                 sub_headers.extend(extra);
             }
-            let sub_path = format!("/media/{}", uuid::Uuid::new_v4().simple());
+            let sub_path = format!(
+                "/media/{}{}",
+                uuid::Uuid::new_v4().simple(),
+                subtitle_suffix(&url)
+            );
             subtitles.push(StreamSubtitle {
                 url: format!("http://{host}{sub_path}"),
                 headers: None,
@@ -739,6 +743,16 @@ fn is_hls_media_content_type(value: Option<&hyper::header::HeaderValue>) -> bool
         )
 }
 
+fn subtitle_suffix(url: &reqwest::Url) -> &'static str {
+    let lower = url.path().to_ascii_lowercase();
+    for ext in [".srt", ".ass", ".ssa", ".vtt", ".sub", ".smi", ".ttml"] {
+        if lower.ends_with(ext) {
+            return ext;
+        }
+    }
+    ""
+}
+
 fn is_subtitle_content_type(value: Option<&hyper::header::HeaderValue>) -> bool {
     let Some(mime) = content_mime(value) else {
         return true;
@@ -748,7 +762,9 @@ fn is_subtitle_content_type(value: Option<&hyper::header::HeaderValue>) -> bool 
         "text/plain"
             | "text/vtt"
             | "text/srt"
+            | "text/subrip"
             | "application/srt"
+            | "application/x-srt"
             | "application/x-subrip"
             | "text/x-ssa"
             | "text/x-ass"
@@ -1535,6 +1551,77 @@ mod tests {
             .unwrap()
             .status();
         assert_eq!(status, StatusCode::BAD_GATEWAY);
+        worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_preserves_subtitle_extension_and_accepts_srt_mime() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            for mime in ["application/x-srt", "text/subrip"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                        break;
+                    }
+                }
+                let body = b"1\n00:00:01,000 --> 00:00:02,000\nHola\n";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        let media = ServerPlaybackSession {
+            target: ServerPlaybackTarget {
+                item: ServerItemRef {
+                    connection_id: "c1".into(),
+                    item_id: "10".into(),
+                },
+                media_source_id: Some("5".into()),
+            },
+            media_source_id: "5".into(),
+            url: format!("{base}/Videos/10/stream?static=true"),
+            headers: Default::default(),
+            subtitles: vec![
+                StreamSubtitle {
+                    url: format!("{base}/emby/Videos/10/5/Subtitles/3/Stream.srt?api_key=secret"),
+                    language: "spa".into(),
+                    name: Some("Spanish (SRT)".into()),
+                    headers: None,
+                },
+                StreamSubtitle {
+                    url: format!("{base}/emby/Videos/10/5/Subtitles/4/Stream.ass?api_key=secret"),
+                    language: "eng".into(),
+                    name: Some("English (ASS)".into()),
+                    headers: None,
+                },
+            ],
+            play_session_id: None,
+            play_method: ServerPlayMethod::DirectPlay,
+            audio_tracks: vec![],
+            burn_in_subtitles: vec![],
+            transcode_reasons: vec![],
+        };
+        let lease = open(&base, &media).await.unwrap();
+        assert_eq!(lease.subtitles().len(), 2);
+        assert!(lease.subtitles()[0].url.ends_with(".srt"));
+        assert!(lease.subtitles()[1].url.ends_with(".ass"));
+        assert!(!lease.subtitles()[0].url.contains("Subtitles/3"));
+        assert!(!lease.subtitles()[0].url.contains("secret"));
+        let client = reqwest::Client::new();
+        for sub in lease.subtitles() {
+            let text = client.get(&sub.url).send().await.unwrap().text().await.unwrap();
+            assert!(text.contains("Hola"));
+        }
         worker.join().unwrap();
     }
 }

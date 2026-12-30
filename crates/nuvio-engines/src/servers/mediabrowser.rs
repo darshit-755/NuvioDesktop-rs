@@ -1090,11 +1090,25 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
     }
 
     fn resolve(&self, session: &ServerSession, server_url: &str) -> String {
-        let api_path = self.api_path();
-        if !api_path.is_empty() && server_url.to_ascii_lowercase().starts_with(api_path) {
-            format!("{}{}", session.connection.address, server_url)
+        if server_url
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            || server_url
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
+            return server_url.to_string();
+        }
+        let normalized = if server_url.starts_with('/') {
+            server_url.to_string()
         } else {
-            format!("{}{}", self.api_root(session), server_url)
+            format!("/{server_url}")
+        };
+        let api_path = self.api_path();
+        if !api_path.is_empty() && normalized.to_ascii_lowercase().starts_with(api_path) {
+            format!("{}{}", session.connection.address, normalized)
+        } else {
+            format!("{}{}", self.api_root(session), normalized)
         }
     }
 
@@ -1461,6 +1475,40 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
             .collect())
     }
 
+    fn external_subtitle_url(
+        &self,
+        session: &ServerSession,
+        item_id: &str,
+        source_id: &str,
+        stream: &MediaStream,
+    ) -> Option<String> {
+        if let Some(delivery_url) = non_empty_trimmed(&stream.delivery_url) {
+            return Some(with_api_key(&self.resolve(session, delivery_url), &session.token));
+        }
+        if !stream.is_external || is_image_subtitle_codec(stream.codec.as_deref()) {
+            return None;
+        }
+        if item_id.trim().is_empty() || source_id.trim().is_empty() {
+            return None;
+        }
+        let index = stream.index?;
+        let ext = subtitle_extension(stream.codec.as_deref());
+        let path = if EMBY {
+            format!(
+                "/Videos/{}/{}/Subtitles/{index}/Stream.{ext}",
+                path_segment(item_id),
+                path_segment(source_id)
+            )
+        } else {
+            format!(
+                "/Videos/{}/{}/Subtitles/{index}/0/Stream.{ext}",
+                path_segment(item_id),
+                path_segment(source_id)
+            )
+        };
+        Some(with_api_key(&self.resolve(session, &path), &session.token))
+    }
+
     fn playback_session(
         &self,
         session: &ServerSession,
@@ -1513,22 +1561,17 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
         let subtitles = source
             .media_streams
             .iter()
-            .filter(|stream| {
-                stream
-                    .kind
-                    .as_deref()
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("Subtitle"))
-                    && stream
-                        .delivery_method
-                        .as_deref()
-                        .is_some_and(|method| method.eq_ignore_ascii_case("External"))
-            })
+            .filter(|stream| is_external_subtitle(stream))
             .filter_map(|stream| {
-                let delivery_url = stream.delivery_url.as_deref()?;
+                let url = self.external_subtitle_url(session, item_id, &source.id, stream)?;
+                let language = non_empty_trimmed(&stream.language).unwrap_or("und").to_string();
+                let name = non_empty_trimmed(&stream.display_title)
+                    .or_else(|| non_empty_trimmed(&stream.title))
+                    .map(str::to_string);
                 Some(StreamSubtitle {
-                    url: with_api_key(&self.resolve(session, delivery_url), &session.token),
-                    language: stream.language.clone().unwrap_or_else(|| "und".into()),
-                    name: stream.display_title.clone(),
+                    url,
+                    language,
+                    name,
                     headers: None,
                 })
             })
@@ -1549,6 +1592,52 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
             transcode_reasons: reasons,
         })
     }
+}
+
+fn non_empty_trimmed(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn is_image_subtitle_codec(codec: Option<&str>) -> bool {
+    codec.is_some_and(|codec| {
+        matches!(
+            codec.trim().to_ascii_lowercase().as_str(),
+            "pgssub" | "hdmv_pgs_subtitle" | "dvdsub" | "dvd_subtitle" | "dvbsub" | "dvb_subtitle" | "vobsub"
+        )
+    })
+}
+
+fn subtitle_extension(codec: Option<&str>) -> &'static str {
+    match codec.map(|codec| codec.trim().to_ascii_lowercase()).as_deref() {
+        Some("webvtt" | "vtt") => "vtt",
+        Some("ass") => "ass",
+        Some("ssa") => "ssa",
+        Some("smi" | "sami") => "smi",
+        Some("ttml" | "dfxp") => "ttml",
+        Some("subrip" | "srt") | None | Some("") => "srt",
+        _ => "srt",
+    }
+}
+
+fn is_external_subtitle(stream: &MediaStream) -> bool {
+    if !stream
+        .kind
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("Subtitle"))
+    {
+        return false;
+    }
+    let method = non_empty_trimmed(&stream.delivery_method);
+    if method.is_some_and(|value| value.eq_ignore_ascii_case("External")) {
+        return true;
+    }
+    if !stream.is_external {
+        return false;
+    }
+    // Sidecar files are never muxed into the direct-played container, even when Emby
+    // omits DeliveryMethod or reports Embed because Embed precedes External in DeviceProfile.
+    !method.is_some_and(|value| value.eq_ignore_ascii_case("Encode") || value.eq_ignore_ascii_case("Hls"))
+        && !is_image_subtitle_codec(stream.codec.as_deref())
 }
 
 fn with_api_key(url: &str, token: &str) -> String {
